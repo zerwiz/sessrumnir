@@ -30,4 +30,5 @@ Changes made by Ymir beyond the upstream source:
     stone) and made it the default.
   - Replaced the Pi logo asset with the Sessrúmnir Sowilo rune mark.
   - Added bin/desktop/sessrumnir.sh and bin/seat/sessrumnir/sessrumnir-ensure.sh and wired the app into
-    bin/engine/ymir-install.sh.
+    bin/engine/ymir-install.sh.  - Added the session door (src/main/session-door.ts): an owner-only Unix socket
+    that posts a stamped line into a running session and reads it back.
