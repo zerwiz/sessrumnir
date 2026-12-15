@@ -4,6 +4,7 @@ import { basename, join, resolve as resolvePath } from 'path'
 import { isTrustedRendererUrl, RENDERER_INDEX_PATH } from './renderer-origin'
 import { workspaceTrustStore } from './workspace-trust'
 import { WorkspaceManager } from './workspace-manager'
+import { startSessionDoor } from './session-door'
 import { registerIpcHandlers, loadAppSettings, saveAppSettings } from './ipc-handlers'
 import { setPiExecutableOverride, cleanupPiChildTempDir } from './pi-rpc-manager'
 import { applyLanguageSetting } from './i18n'
@@ -103,6 +104,7 @@ let workspaceManager: WorkspaceManager | null = null
 // quit (menu/tray Quit, Cmd-Ctrl+Q) from a window close that should hide to tray.
 let mainWindow: BrowserWindow | null = null
 let isQuitting = false
+let sessionDoor: ReturnType<typeof startSessionDoor> | null = null
 
 // Guards the renderer's unsaved editor buffer against teardown. The renderer
 // mirrors its dirty flag here (ui:editor-dirty-set); quit, non-tray window
@@ -498,6 +500,11 @@ app.whenReady().then(async () => {
   // Create main window
   createMainWindow()
 
+  // The session door: another program of this user posts a stamped line into a running session and reads it back.
+  if (process.platform !== 'win32') {
+    sessionDoor = startSessionDoor(workspaceManager, join(userDataDir, 'session-door.sock'), (line) => console.warn(line))
+  }
+
   // System tray: inject deps once, then enable it if the setting is on. The
   // one-time "still running" hint reads/persists via app settings.
   setupTray({
@@ -558,6 +565,7 @@ app.on('before-quit', (event) => {
   // run before we exit (async I/O isn't guaranteed to finish during shutdown).
   activityStatsStore.flushSync()
   appLog.flushSync()
+  sessionDoor?.close()
   workspaceManager?.stopAll()
   // Windows: GUI-owned Pi TEMP does not get OS cleanup — wipe on quit.
   cleanupPiChildTempDir()
