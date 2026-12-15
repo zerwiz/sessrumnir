@@ -12,11 +12,11 @@ import { ThinkingLevelSelector } from './thinking-level-selector'
 import { CornerDownLeft, Square, Paperclip, X, FileText, StickyNote, Users, Search } from 'lucide-react'
 import {
   SUPPORTED_IMAGE_EXTENSIONS,
-  type PromptImage,
   type FileSearchResult,
 } from '../../../shared/ipc-contracts'
 import { formatUntrustedBlock } from '../../../shared/untrusted-data'
 import { rankFileResults } from '../utils/rank-file-results'
+import { firstLine, heldSendStep, type Attachment } from '../utils/composer'
 import {
   BUILTIN_SOURCE,
   filterCommands,
@@ -27,6 +27,7 @@ import {
 } from '../../../shared/pi-command'
 
 const MAX_INPUT_HEIGHT = 160
+const HELD_SEND_SETTLE_MS = 150
 const MIN_INPUT_HEIGHT = 40
 
 // Framing for inlined text attachments: the file content is data, not part of
@@ -69,11 +70,6 @@ function detectMention(ta: HTMLTextAreaElement): MentionState | null {
   return { start: pos - query.length - 1, query }
 }
 
-// A staged attachment: either inlined as text or sent to Pi as an image block.
-type Attachment =
-  | { kind: 'text'; name: string; path: string; content: string }
-  | { kind: 'image'; name: string; path: string; image: PromptImage }
-
 export function ChatInput(): React.JSX.Element {
   const { t } = useTranslation()
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -109,6 +105,8 @@ export function ChatInput(): React.JSX.Element {
   const [slashIndex, setSlashIndex] = useState(0)
 
   const resizeTextarea = useCallback((ta: HTMLTextAreaElement): void => {
+    // Every edit, typed or programmatic, passes here: keep the draft with it.
+    useAppStore.setState({ composerDraft: ta.value })
     ta.style.height = 'auto'
     ta.style.height = `${Math.min(Math.max(ta.scrollHeight, MIN_INPUT_HEIGHT), MAX_INPUT_HEIGHT)}px`
   }, [])
@@ -141,7 +139,18 @@ export function ChatInput(): React.JSX.Element {
     clearPendingInsert()
   }, [pendingInsert, clearPendingInsert, resizeTextarea])
 
-  const [attachments, setAttachments] = useState<Attachment[]>([])
+  const attachments = useAppStore((s) => s.composerAttachments)
+  const setAttachments = useCallback((update: (prev: Attachment[]) => Attachment[]) => {
+    useAppStore.setState((s) => ({ composerAttachments: update(s.composerAttachments) }))
+  }, [])
+  const held = useAppStore((s) => s.composerHeld)
+  const startPi = useAppStore((s) => s.startPi)
+  const piError = useAppStore((s) => s.piError)
+  const runtimeId = useAppStore((s) => s.activeSessionRuntimeId)
+  const workspaceId = useAppStore((s) => s.activeWorkspace?.id ?? null)
+  const sessionLoading = useAppStore((s) => s.sessionLoading)
+  const hasSessionState = useAppStore((s) => s.sessionState !== null)
+  const [mendCommand, setMendCommand] = useState<string | null>(null)
   const [attachError, setAttachError] = useState<string | null>(null)
 
   // Clear the composer and collapse it back to the idle height. The textarea is
@@ -151,6 +160,7 @@ export function ChatInput(): React.JSX.Element {
     const ta = textareaRef.current
     if (!ta) return
     ta.value = ''
+    useAppStore.setState({ composerDraft: '', composerHeld: null })
     ta.style.height = `${MIN_INPUT_HEIGHT}px`
     setSlashToken(null)
   }, [])
@@ -288,8 +298,24 @@ export function ChatInput(): React.JSX.Element {
     [attachments]
   )
 
+  // Send now when the engine runs. Otherwise keep the draft in the box, start
+  // the engine if nothing is starting it, and send once it is ready.
+  const holdUntilReady = useCallback(
+    (message: string): boolean => {
+      const lower = message.toLowerCase()
+      // These open a GUI panel and need no engine.
+      if (piStatus === 'running' || lower === '/workflow' || lower === '/workflows') return false
+      useAppStore.setState({ composerHeld: { runtimeId, workspaceId } })
+      if (piStatus !== 'starting') void startPi()
+      return true
+    },
+    [piStatus, runtimeId, workspaceId, startPi]
+  )
+
   const handleSend = useCallback(
-    async (message: string) => {
+    (message: string) => {
+      if (holdUntilReady(message)) return
+
       // Record the raw prompt (pre-attachment-inlining) for ↑/↓ recall, and
       // reset any in-progress history navigation.
       recordPrompt(message)
@@ -304,27 +330,80 @@ export function ChatInput(): React.JSX.Element {
         fullMessage,
         images.length > 0 ? { images, attachments: displayAttachments } : undefined
       )
-      setAttachments([])
+      setAttachments(() => [])
       resetComposer()
     },
-    [sendPrompt, buildOutbound, recordPrompt, resetComposer]
+    [sendPrompt, buildOutbound, recordPrompt, resetComposer, holdUntilReady, setAttachments]
   )
 
   // The deliberate interruption: Ctrl/Cmd+Enter or Alt+Enter steers into the
   // running turn instead of waiting for it to finish.
   const handleInterrupt = useCallback(
     async (message: string) => {
+      // No running engine means no turn to steer: this is an ordinary send.
+      if (holdUntilReady(message)) return
+
       recordPrompt(message)
       historyIndex.current = -1
       draft.current = ''
 
       const { fullMessage, images } = buildOutbound(message)
-      await sendSteer(fullMessage, images.length > 0 ? images : undefined)
-      setAttachments([])
+      setAttachments(() => [])
       resetComposer()
+      await sendSteer(fullMessage, images.length > 0 ? images : undefined)
     },
-    [sendSteer, buildOutbound, recordPrompt, resetComposer]
+    [sendSteer, buildOutbound, recordPrompt, resetComposer, holdUntilReady, setAttachments]
   )
+
+  useEffect(() => {
+    if (!held) return
+    const step = heldSendStep(held, { piStatus, runtimeId, workspaceId, sessionLoading, hasSessionState })
+    if (step === 'wait') return
+    if (step === 'drop') {
+      useAppStore.setState({ composerHeld: null })
+      return
+    }
+    // A short settle: a session that just became ready may still start loading
+    // its history, which clears the chat (and cancels this timer).
+    const timer = setTimeout(() => {
+      useAppStore.setState({ composerHeld: null })
+      const value = textareaRef.current?.value.trim()
+      if (value) handleSend(value)
+    }, HELD_SEND_SETTLE_MS)
+    return () => clearTimeout(timer)
+  }, [held, piStatus, runtimeId, workspaceId, sessionLoading, hasSessionState, handleSend])
+
+  // Put the draft back into a freshly mounted box.
+  useEffect(() => {
+    const ta = textareaRef.current
+    if (!ta) return
+    ta.value = useAppStore.getState().composerDraft
+    if (ta.value) resizeTextarea(ta)
+  }, [resizeTextarea])
+
+  // Take the keyboard when the box appears or the session changes, unless the
+  // user is typing somewhere else or a dialog is open.
+  useEffect(() => {
+    const active = document.activeElement
+    if (active?.closest('input, textarea, [contenteditable="true"], [role="dialog"]')) return
+    textareaRef.current?.focus()
+  }, [runtimeId, workspaceId])
+
+  // Main knows why a start failed, so it names the command that mends it.
+  useEffect(() => {
+    setMendCommand(null)
+    if (piStatus !== 'error') return
+    let cancelled = false
+    window.piDesktop.pi
+      .getStatus()
+      .then((status) => {
+        if (!cancelled) setMendCommand(status.mendCommand ?? null)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [piStatus, piError])
 
   const handleAbort = useCallback(() => {
     abort()
@@ -363,7 +442,7 @@ export function ChatInput(): React.JSX.Element {
     } catch (err) {
       setAttachError(err instanceof Error ? err.message : t('chat.attach.attachFailed'))
     }
-  }, [t])
+  }, [t, setAttachments])
 
   const attachImageFile = useCallback(async (file: File): Promise<void> => {
     const mime = file.type.toLowerCase()
@@ -401,15 +480,13 @@ export function ChatInput(): React.JSX.Element {
     } catch (err) {
       setAttachError(err instanceof Error ? err.message : t('chat.attach.pasteFailed'))
     }
-  }, [t])
+  }, [t, setAttachments])
 
-  // A stopped agent stays typable: the first send lazy-starts Pi/OMP.
-  // Only transient/error states block input.
-  const isDisabled = piStatus === 'starting' || piStatus === 'error'
+  // The box always takes keys; only actions that need a live engine wait.
+  const engineUnavailable = piStatus === 'starting' || piStatus === 'error'
 
   const handlePaste = useCallback(
     (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
-      if (isDisabled) return
       const dt = e.clipboardData
       if (!dt) return
 
@@ -430,12 +507,12 @@ export function ChatInput(): React.JSX.Element {
       e.preventDefault()
       void Promise.all(imageFiles.map((f) => attachImageFile(f)))
     },
-    [attachImageFile, isDisabled]
+    [attachImageFile]
   )
 
   const removeAttachment = useCallback((index: number) => {
     setAttachments((prev) => prev.filter((_, i) => i !== index))
-  }, [])
+  }, [setAttachments])
 
   useChatKeyboard(handleSend, handleAbort, textareaRef, handleInterrupt)
 
@@ -532,20 +609,19 @@ export function ChatInput(): React.JSX.Element {
         <textarea
           ref={textareaRef}
           placeholder={
-            isDisabled
-              ? t('chat.composer.placeholderNotRunning', { agent: engineLabel })
-              : isStreaming
-                ? t('chat.composer.placeholderQueued')
-                : t('chat.composer.placeholderIdle', { agent: engineLabel })
+            isStreaming
+              ? t('chat.composer.placeholderQueued')
+              : t('chat.composer.placeholderIdle', { agent: engineLabel })
           }
-          disabled={isDisabled}
           rows={1}
           style={{ minHeight: MIN_INPUT_HEIGHT }}
-          className="font-chat max-h-40 min-h-[40px] w-full resize-none bg-transparent px-3 pt-2.5 pb-1 text-sm leading-relaxed text-primary placeholder:text-faint outline-none disabled:opacity-50"
+          className="font-chat max-h-40 min-h-[40px] w-full resize-none bg-transparent px-3 pt-2.5 pb-1 text-sm leading-relaxed text-primary placeholder:text-faint outline-none"
           onPaste={handlePaste}
           onInput={(e) => {
             const target = e.currentTarget
             resizeTextarea(target)
+            // An edit after Enter means the user is still writing.
+            if (held) useAppStore.setState({ composerHeld: null })
             // Any real edit ends history navigation; the box is a fresh draft again.
             historyIndex.current = -1
             // Offer command suggestions only while the draft is a bare
@@ -662,14 +738,32 @@ export function ChatInput(): React.JSX.Element {
           }}
         />
 
+        {piStatus === 'starting' && (
+          <div role="status" className="truncate px-3 pb-1 text-xs text-dim">
+            {held
+              ? t('chat.composer.heldForEngine', { agent: engineLabel })
+              : t('chat.composer.engineStarting', { agent: engineLabel })}
+          </div>
+        )}
+        {piStatus === 'error' && (
+          <div role="alert" className="truncate px-3 pb-1 text-xs text-error" title={piError ?? undefined}>
+            {mendCommand && (
+              <>
+                {t('chat.composer.mendWith')} <code className="font-mono select-all">{mendCommand}</code>
+                {' · '}
+              </>
+            )}
+            {t('chat.composer.engineFailed', { agent: engineLabel, reason: firstLine(piError) })}
+          </div>
+        )}
+
         <div className="chat-composer-actions font-chat flex items-center gap-0.5 px-1.5 pb-1.5 pt-0">
           <div className="chat-composer-permission">
             <ComposerPermissionMenu value={permissionMode} onChange={setPermissionMode} />
           </div>
           <button
             onClick={handleAttachFile}
-            disabled={isDisabled}
-            className="chat-composer-secondary hover:bg-highlight-strong flex items-center justify-center rounded-md p-1.5 text-dim hover:text-secondary transition-colors disabled:opacity-50"
+            className="chat-composer-secondary hover:bg-highlight-strong flex items-center justify-center rounded-md p-1.5 text-dim hover:text-secondary transition-colors"
             title={t('common.attachFile')}
             aria-label={t('common.attachFile')}
           >
@@ -704,9 +798,9 @@ export function ChatInput(): React.JSX.Element {
                   resetComposer()
                 }
               }}
-              disabled={isDisabled || isStreaming}
+              disabled={engineUnavailable || isStreaming}
               className="chat-composer-secondary hover:bg-highlight-strong flex items-center justify-center rounded-md p-1.5 text-dim hover:text-secondary transition-colors disabled:opacity-50"
-              title={isDisabled ? t('chat.council.startEngineFirst') : t('chat.council.planWithCouncil')}
+              title={engineUnavailable ? t('chat.council.startEngineFirst') : t('chat.council.planWithCouncil')}
               aria-label={t('chat.council.planWithCouncil')}
             >
               <Users size={15} />
@@ -721,7 +815,7 @@ export function ChatInput(): React.JSX.Element {
             )}
           </span>
 
-          {!isDisabled && (
+          {!engineUnavailable && (
             <div className="chat-composer-model flex h-6 shrink-0 items-center gap-0 rounded-md bg-card/60 ring-1 ring-inset ring-border-strong/80 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
               <ModelSelector compact />
               <div className="chat-composer-thinking h-3.5 w-px bg-border" aria-hidden="true" />
@@ -746,8 +840,7 @@ export function ChatInput(): React.JSX.Element {
                   handleSend(value)
                 }
               }}
-              disabled={isDisabled}
-              className="hover:bg-highlight-strong flex items-center justify-center rounded-lg p-1.5 text-dim hover:text-secondary transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+              className="hover:bg-highlight-strong flex items-center justify-center rounded-lg p-1.5 text-dim hover:text-secondary transition-colors"
               title={t('chat.sendButton.titleWithShortcut')}
               aria-label={t('chat.sendButton.ariaLabel')}
             >

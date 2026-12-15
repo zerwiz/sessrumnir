@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import type { Attachment, HeldSend } from './utils/composer'
 import { applyThemeSettings, rememberBootTheme, setUserThemes, watchSystemTheme } from './utils/theme'
 import { applyLanguageSetting } from './i18n'
 import { t } from '../../shared/i18n'
@@ -425,6 +426,12 @@ interface AppActions {
   recordPrompt: (text: string) => void
 
   // Prompts
+  // The composer's unsent state lives here: the chat panel swaps the composer
+  // component when a session loads, which would otherwise wipe what was typed.
+  composerDraft: string
+  composerAttachments: Attachment[]
+  composerHeld: HeldSend | null
+
   sendPrompt: (message: string, options?: { images?: PromptImage[]; attachments?: DisplayAttachment[] }) => Promise<void>
   sendSteer: (message: string, images?: PromptImage[]) => Promise<void>
   sendFollowUp: (message: string, images?: PromptImage[]) => Promise<void>
@@ -960,6 +967,9 @@ export const useAppStore = create<AppState & AppActions>((set, get) => ({
   commandPaletteOpen: false,
   taskLauncherOpen: false,
   pendingInsert: null,
+  composerDraft: '',
+  composerAttachments: [],
+  composerHeld: null,
   noteDraft: null,
   updateInfo: null,
   updateDismissed: false,

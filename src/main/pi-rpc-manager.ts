@@ -16,6 +16,7 @@ import type {
 import type { CaptureOptions, PiEngine, PiResolution, PiStartFailure, ResolutionDeps } from './pi-binary-resolution'
 import {
   describePiStartFailure,
+  installCommand,
   isOmpExecutable,
   normalizeOverride,
   resolvePiBinary,
@@ -683,6 +684,7 @@ export class PiRpcManager extends EventEmitter {
   private startupSawOutput = false
   // Non-null only while a spawn attempt is in flight (see PiStartupPhase).
   private startupPhase: PiStartupPhase | null = null
+  private mendCommand: string | undefined
   private readonly startupTimeouts: PiStartupTimeouts
 
   constructor(startupTimeouts?: Partial<PiStartupTimeouts>) {
@@ -706,6 +708,7 @@ export class PiRpcManager extends EventEmitter {
       // Written even when unset (as undefined) so spread-merges of successive
       // snapshots (e.g. SessionRuntimeInfo) cannot carry a stale phase along.
       startupPhase: this.startupPhase ?? undefined,
+      ...(this.status === 'error' && this.mendCommand ? { mendCommand: this.mendCommand } : {}),
     }
   }
   /** Engine identity of the live child, not the currently configured future one. */
@@ -733,11 +736,15 @@ export class PiRpcManager extends EventEmitter {
     this.kill()
     this.setStatus('starting')
     this.stderrBuffer = ''
+    this.mendCommand = undefined
 
     // Pre-flight: if the binary we resolved doesn't exist, fail fast with a
     // clear message instead of letting spawn die with a cryptic ENOENT.
     const { failureReason } = resolveStartCli(options)
     if (failureReason) {
+      if (failureReason.kind === 'pi-not-found') {
+        this.mendCommand = installCommand(getConfiguredEngineKind())
+      }
       return this.failPreflight(
         describePiStartFailure(failureReason, t),
         describePiStartFailure(failureReason, tEnglish)
@@ -774,6 +781,8 @@ export class PiRpcManager extends EventEmitter {
       // captured reason survives.
       const captured = this.stderrBuffer.trim()
       this.kill()
+      // The engine run by hand prints its own reason.
+      this.mendCommand = `${this.getEngineKind()} --mode rpc`
       this.setStatus('error')
       this.stderrBuffer =
         outcome === 'timeout'

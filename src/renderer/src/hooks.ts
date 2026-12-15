@@ -429,20 +429,15 @@ export function useChatKeyboard(
         if (wantsInterrupt && onInterrupt) {
           e.preventDefault()
           const steered = inputRef.current?.value.trim()
-          if (steered) {
-            onInterrupt(steered)
-            if (inputRef.current) inputRef.current.value = ''
-          }
+          if (steered) onInterrupt(steered)
           return
         }
 
         if (!e.shiftKey) {
           e.preventDefault()
           const value = inputRef.current?.value.trim()
-          if (value) {
-            onSend(value)
-            if (inputRef.current) inputRef.current.value = ''
-          }
+          // The composer clears itself: a send it holds keeps the text.
+          if (value) onSend(value)
         }
       }
     }

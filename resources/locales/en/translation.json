@@ -41,12 +41,15 @@
       "selectHint": "↑↓ navigate · Enter/Tab select · Esc close"
     },
     "composer": {
-      "placeholderIdle": "Ask {{agent}} anything — / for commands",
-      "placeholderNotRunning": "{{agent}} agent is not running...",
-      "placeholderSteering": "Type to steer the agent...",
-      "placeholderQueued": "Message queues after this turn — Ctrl/⌘+Enter or Alt+Enter interrupts now",
-      "shiftEnterNewline": "Shift+Enter newline",
+      "engineFailed": "{{agent}} did not start: {{reason}}",
+      "engineStarting": "{{agent}} is starting. You can type now.",
+      "heldForEngine": "Your message is sent when {{agent}} is ready.",
       "interruptHint": "Ctrl/⌘+Enter or Alt+Enter interrupts the run now",
+      "mendWith": "To mend it, run:",
+      "placeholderIdle": "Ask {{agent}} anything — / for commands",
+      "placeholderQueued": "Message queues after this turn — Ctrl/⌘+Enter or Alt+Enter interrupts now",
+      "placeholderSteering": "Type to steer the agent...",
+      "shiftEnterNewline": "Shift+Enter newline",
       "streaming": "Streaming…"
     },
     "council": {

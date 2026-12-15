@@ -3,6 +3,7 @@ import { join } from 'path'
 import { existsSync } from 'fs'
 import { RPC_SKILL_PATH_PREFIX, type InstalledSkill } from '../shared/ipc-contracts'
 import { skillDisplayName } from '../shared/pi-command'
+import { parseSkillDocument } from '../shared/skill-document'
 
 /**
  * Per-engine skill discovery for the Skills panel.
@@ -137,21 +138,8 @@ async function pushSkillFile(
 }
 
 export function parseSkillFrontmatter(content: string): { name: string; description: string } | null {
-  // Windows-authored files carry CRLF endings and sometimes a UTF-8 BOM; both
-  // engines still load them, so the panel must too.
-  const frontmatterMatch = content.match(/^\uFEFF?---\r?\n([\s\S]*?)\r?\n---/)
-  if (!frontmatterMatch) return null
-
-  const frontmatter = frontmatterMatch[1]
-  const nameMatch = frontmatter.match(/^name:\s*(.+)$/m)
-  const descMatch = frontmatter.match(/^description:\s*(.+)$/m)
-
-  if (!nameMatch || !descMatch) return null
-
-  return {
-    name: nameMatch[1].trim(),
-    description: descMatch[1].trim(),
-  }
+  const { name, description } = parseSkillDocument(content)
+  return name && description ? { name, description } : null
 }
 
 /**

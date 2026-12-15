@@ -224,6 +224,8 @@ export interface PiStatus {
   engine?: AgentEngineKind
   /** Present only while status is 'starting'. */
   startupPhase?: PiStartupPhase
+  /** Present only while status is 'error' and a command can help. */
+  mendCommand?: string
 }
 
 export type SessionRuntimeActivity = 'working' | 'needs-approval' | 'completed' | 'failed'

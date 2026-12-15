@@ -646,6 +646,11 @@ export function describePiResolutionFailure(resolution: PiResolution, t: Transla
   return t('errors.pi.notFound', { installHint, settingsHint })
 }
 
+/** The command that installs the missing engine. */
+export function installCommand(engine: string): string {
+  return engine === 'omp' ? OMP_BUN_INSTALL_COMMAND : PI_NPM_INSTALL_COMMAND
+}
+
 /**
  * Why a resolved Pi invocation cannot start. Kept as data, not text, so each
  * sink renders it in its own language: the interface language for the UI,

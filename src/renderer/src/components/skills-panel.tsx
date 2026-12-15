@@ -3,7 +3,7 @@ import { clsx } from 'clsx'
 import { useTranslation } from 'react-i18next'
 import { Sparkles, RefreshCw, Play } from 'lucide-react'
 import { useAppStore } from '../store'
-import { MarkdownRenderer } from './markdown-renderer'
+import { SkillDocumentView } from './skill-document-view'
 import { isRpcSkillPath } from '../../../shared/ipc-contracts'
 import type { InstalledSkill } from '../../../shared/ipc-contracts'
 
@@ -145,7 +145,8 @@ export function SkillsPanel(): React.JSX.Element {
               </button>
             </div>
             <div className="flex-1 overflow-y-auto px-4 py-4">
-              <MarkdownRenderer content={detail} />
+              {/* Keyed by skill: a render that failed must not leave the next one as raw text. */}
+              <SkillDocumentView key={selected.path} content={detail} />
             </div>
           </>
         ) : (

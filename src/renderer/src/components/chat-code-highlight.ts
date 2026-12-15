@@ -196,7 +196,8 @@ function getLanguage(lang: string): Language | null {
 let stylesMounted = false
 
 function ensureStylesMounted(): void {
-  if (stylesMounted) return
+  // No document (a server-side render in a test): the markup is the same, unstyled.
+  if (stylesMounted || typeof document === 'undefined') return
   if (themedHighlightStyle.module) {
     StyleModule.mount(document, themedHighlightStyle.module)
   }
